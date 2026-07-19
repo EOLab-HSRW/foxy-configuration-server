@@ -4,33 +4,127 @@ Python 3.10+ implementation of the transport-neutral Foxy Configuration Protocol
 
 The Python package contains the protocol core, capability providers, Linux backends, and thin USB, stdio, and TCP/TLS transports. It intentionally contains no web portal assets.
 
-## Install the latest GitHub release
+## Install the latest GitHub release on Ubuntu
 
-Releases are published as wheel and source-distribution assets on the repository's GitHub Releases page. Nothing is uploaded to PyPI.
+Releases are published only on the repository's GitHub Releases page. Nothing is uploaded to PyPI.
 
-Create a dedicated virtual environment, then install the stable `latest` release asset. Set `REPOSITORY` to this repository's `owner/name` value once; the command does not contain a package version and continues to follow the newest GitHub release:
+The production installation uses Ubuntu's stock `python3` interpreter directly. It does not create a virtual environment. The commands below install the small set of tools that may be missing from a bare Ubuntu image, download the prebuilt wheel bundle from the latest GitHub release, and install it system-wide.
+
+Set `REPOSITORY` to this repository's `owner/name` value:
 
 ```bash
 REPOSITORY="YOUR-GITHUB-OWNER/foxy-configuration-server"
+INSTALL_DIR="$(mktemp -d)"
 
-sudo python3.10 -m venv /opt/foxy/fcp-server
-sudo /opt/foxy/fcp-server/bin/python -m pip install --upgrade pip
-sudo /opt/foxy/fcp-server/bin/python -m pip install --upgrade \
-  "https://github.com/${REPOSITORY}/releases/latest/download/foxy-configuration-server-latest.tar.gz"
-sudo /opt/foxy/fcp-server/bin/fcp-install-systemd
+sudo apt-get update
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+  ca-certificates \
+  curl \
+  python3 \
+  python3-pip \
+  tar
+
+curl -fsSL \
+  "https://github.com/${REPOSITORY}/releases/latest/download/foxy-configuration-server-latest-wheel.tar.gz" \
+  | tar -xz -C "${INSTALL_DIR}"
+
+PIP_SYSTEM_FLAG=""
+if python3 -m pip install --help | grep -q -- '--break-system-packages'; then
+  PIP_SYSTEM_FLAG="--break-system-packages"
+fi
+
+sudo python3 -m pip install \
+  --no-cache-dir \
+  --upgrade \
+  ${PIP_SYSTEM_FLAG} \
+  "${INSTALL_DIR}"/*.whl
+
+rm -rf "${INSTALL_DIR}"
 ```
 
-Run the same install command later to upgrade to the newest release, then restart the service:
+`--break-system-packages` is selected automatically on Ubuntu releases that enforce PEP 668. This is intentional for a controlled machine image where the application is baked into the operating-system Python environment. The project has no third-party runtime Python dependencies.
+
+After the machine has booted with systemd, install and start the service:
+
+```bash
+sudo fcp-install-systemd
+```
+
+Do not run `fcp-install-systemd` inside a normal Docker build or a chroot where systemd is not running. It writes systemd units and calls `systemctl`. For an offline machine-image build, install the Python package during the build and invoke `fcp-install-systemd` from first-boot provisioning.
+
+### Bake it into a Dockerfile or Ubuntu image build
+
+The following example uses the stock Ubuntu Python installation and no virtual environment:
+
+```dockerfile
+FROM ubuntu:24.04
+
+ARG REPOSITORY="YOUR-GITHUB-OWNER/foxy-configuration-server"
+# Change this argument for each image build when the builder uses layer caching.
+ARG FOXY_RELEASE_REFRESH="0"
+
+RUN set -eux; \
+    echo "Release refresh: ${FOXY_RELEASE_REFRESH}"; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        python3 \
+        python3-pip \
+        tar; \
+    rm -rf /var/lib/apt/lists/*; \
+    install -d -m 0755 /tmp/foxy-install; \
+    curl -fsSL \
+        "https://github.com/${REPOSITORY}/releases/latest/download/foxy-configuration-server-latest-wheel.tar.gz" \
+        | tar -xz -C /tmp/foxy-install; \
+    PIP_SYSTEM_FLAG=""; \
+    if python3 -m pip install --help | grep -q -- '--break-system-packages'; then \
+        PIP_SYSTEM_FLAG="--break-system-packages"; \
+    fi; \
+    python3 -m pip install \
+        --no-cache-dir \
+        --upgrade \
+        ${PIP_SYSTEM_FLAG} \
+        /tmp/foxy-install/*.whl; \
+    rm -rf /tmp/foxy-install
+```
+
+The release URL contains no version. It always resolves to the release currently marked `latest` on GitHub. Docker and other image builders can still reuse an old cached layer, so either build with cache disabled or change `FOXY_RELEASE_REFRESH` for each build, for example:
+
+```bash
+docker build \
+  --build-arg FOXY_RELEASE_REFRESH="$(date -u +%Y%m%d%H%M%S)" \
+  -t foxy-ubuntu:latest .
+```
+
+### Upgrade an existing machine
+
+Run the same versionless download and install sequence again, then restart the service:
 
 ```bash
 REPOSITORY="YOUR-GITHUB-OWNER/foxy-configuration-server"
+INSTALL_DIR="$(mktemp -d)"
 
-sudo /opt/foxy/fcp-server/bin/python -m pip install --upgrade \
-  "https://github.com/${REPOSITORY}/releases/latest/download/foxy-configuration-server-latest.tar.gz"
+curl -fsSL \
+  "https://github.com/${REPOSITORY}/releases/latest/download/foxy-configuration-server-latest-wheel.tar.gz" \
+  | tar -xz -C "${INSTALL_DIR}"
+
+PIP_SYSTEM_FLAG=""
+if python3 -m pip install --help | grep -q -- '--break-system-packages'; then
+  PIP_SYSTEM_FLAG="--break-system-packages"
+fi
+
+sudo python3 -m pip install \
+  --no-cache-dir \
+  --upgrade \
+  ${PIP_SYSTEM_FLAG} \
+  "${INSTALL_DIR}"/*.whl
+rm -rf "${INSTALL_DIR}"
+
 sudo systemctl restart fcp-usbd
 ```
 
-The stable asset is a source distribution, so installation requires the normal Python build tooling available through `pip`. Versioned wheel and source-distribution files are also attached to every release for pinned or offline installations.
+Versioned wheel and source-distribution files remain attached to every release for pinned or offline installations.
 
 ## Install for development
 
@@ -62,20 +156,35 @@ git push origin v0.5.0
 The workflow verifies that the tag and both package version declarations match, runs the tests, builds the distributions, smoke-tests the wheel, and creates the GitHub release with:
 
 - the versioned wheel;
-- the versioned source distribution; and
-- `foxy-configuration-server-latest.tar.gz`, a stable asset name used by the versionless install command above.
+- the versioned source distribution;
+- `foxy-configuration-server-latest-wheel.tar.gz`, a stable bundle containing the prebuilt wheel for bare Ubuntu installations; and
+- `foxy-configuration-server-latest.tar.gz`, a stable source-distribution asset.
 
 The workflow can also be started manually to validate and build the package, but only a pushed version tag publishes a release.
 
 ## Install from a local checkout
 
-A dedicated virtual environment keeps updates predictable:
+To bake a local checkout into the stock Ubuntu Python environment:
 
 ```bash
-sudo python3.10 -m venv /opt/foxy/fcp-server
-sudo /opt/foxy/fcp-server/bin/python -m pip install --upgrade .
-sudo /opt/foxy/fcp-server/bin/fcp-install-systemd
+sudo apt-get update
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+  python3 \
+  python3-pip
+
+PIP_SYSTEM_FLAG=""
+if python3 -m pip install --help | grep -q -- '--break-system-packages'; then
+  PIP_SYSTEM_FLAG="--break-system-packages"
+fi
+
+sudo python3 -m pip install \
+  --no-cache-dir \
+  --upgrade \
+  ${PIP_SYSTEM_FLAG} \
+  .
 ```
+
+Run `sudo fcp-install-systemd` after boot, when systemd is active.
 
 ## Console commands
 

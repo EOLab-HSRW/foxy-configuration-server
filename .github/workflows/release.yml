@@ -83,11 +83,16 @@ jobs:
           python -m pip check
           fcp-stdio --help > /dev/null
 
-      - name: Create stable latest-release asset
+      - name: Create stable latest-release assets
         run: |
+          wheel=$(find dist -maxdepth 1 -type f -name '*.whl' -print -quit)
           source_dist=$(find dist -maxdepth 1 -type f -name '*.tar.gz' -print -quit)
+          test -n "$wheel"
           test -n "$source_dist"
+
           cp "$source_dist" dist/foxy-configuration-server-latest.tar.gz
+          tar -czf dist/foxy-configuration-server-latest-wheel.tar.gz \
+            -C dist "$(basename "$wheel")"
 
       - name: Publish GitHub release
         if: github.event_name == 'push'
